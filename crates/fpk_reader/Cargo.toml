@@ -1,0 +1,4 @@
+[package]
+name = "fpk_reader"
+version.workspace = true
+edition.workspace = true

@@ -1,0 +1,4 @@
+[package]
+name = "pe_analyzer"
+version.workspace = true
+edition.workspace = true

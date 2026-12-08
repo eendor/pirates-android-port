@@ -1,0 +1,7 @@
+[package]
+name = "pirates_runner"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pirates_runtime = { path = "../pirates_runtime" }

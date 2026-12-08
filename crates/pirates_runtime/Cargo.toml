@@ -1,0 +1,27 @@
+[package]
+name = "pirates_runtime"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "pirates_recomp"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+pirates_core = { path = "../pirates_core" }
+pirates_lifted_00 = { path = "../pirates_lifted_00" }
+pirates_lifted_01 = { path = "../pirates_lifted_01" }
+pirates_lifted_02 = { path = "../pirates_lifted_02" }
+pirates_lifted_03 = { path = "../pirates_lifted_03" }
+pirates_lifted_04 = { path = "../pirates_lifted_04" }
+pirates_lifted_05 = { path = "../pirates_lifted_05" }
+pirates_lifted_06 = { path = "../pirates_lifted_06" }
+pirates_lifted_07 = { path = "../pirates_lifted_07" }
+pirates_lifted_08 = { path = "../pirates_lifted_08" }
+pirates_lifted_09 = { path = "../pirates_lifted_09" }
+pirates_lifted_10 = { path = "../pirates_lifted_10" }
+pirates_lifted_11 = { path = "../pirates_lifted_11" }
+pirates_lifted_12 = { path = "../pirates_lifted_12" }
+pirates_lifted_13 = { path = "../pirates_lifted_13" }
+pirates_lifted_14 = { path = "../pirates_lifted_14" }
+pirates_lifted_15 = { path = "../pirates_lifted_15" }

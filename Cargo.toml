@@ -1,0 +1,56 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pe_analyzer",
+    "crates/fpk_reader",
+    "crates/recomp_lifter",
+    "crates/pirates_core",
+    "crates/pirates_lifted_00",
+    "crates/pirates_lifted_01",
+    "crates/pirates_lifted_02",
+    "crates/pirates_lifted_03",
+    "crates/pirates_lifted_04",
+    "crates/pirates_lifted_05",
+    "crates/pirates_lifted_06",
+    "crates/pirates_lifted_07",
+    "crates/pirates_lifted_08",
+    "crates/pirates_lifted_09",
+    "crates/pirates_lifted_10",
+    "crates/pirates_lifted_11",
+    "crates/pirates_lifted_12",
+    "crates/pirates_lifted_13",
+    "crates/pirates_lifted_14",
+    "crates/pirates_lifted_15",
+    "crates/pirates_runtime",
+    "crates/pirates_runner",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
+[profile.dev]
+opt-level = 0
+debug = false
+
+# Keep the large lifted shards quick to rebuild while running the same
+# rasterizer at useful speed in the desktop validation harness.
+[profile.dev.package.pirates_runtime]
+opt-level = 2
+
+[profile.release]
+opt-level = 1
+codegen-units = 16
+debug = false
+
+# The rasterizer, shims and mixer are the hot host code.
+[profile.release.package.pirates_runtime]
+opt-level = 3
+
+# Shipping build for the phone (see build_apk.ps1).
+[profile.android]
+inherits = "release"
+opt-level = 2
+
+[profile.android.package.pirates_runtime]
+opt-level = 3

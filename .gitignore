@@ -1,0 +1,15 @@
+# Everything made from your copy of the game stays on your machine.
+crates/pirates_lifted_*/src/
+crates/pirates_runtime/src/lifted_dispatch.rs
+crates/pirates_runtime/src/lifted_iat.rs
+build/
+target/
+target-android/
+*.apk
+*.keystore
+*.exe
+*.fpk
+*.bik
+*.mjv
+*.wav
+*.zip

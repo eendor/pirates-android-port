@@ -1,0 +1,7 @@
+[package]
+name = "pirates_lifted_14"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pirates_core = { path = "../pirates_core" }

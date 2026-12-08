@@ -1,0 +1,4 @@
+[package]
+name = "pirates_core"
+version.workspace = true
+edition.workspace = true
