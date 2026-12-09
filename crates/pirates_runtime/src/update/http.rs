@@ -6,6 +6,7 @@
 //! redirects (GitHub release assets) and timeouts from the platform itself.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs::File;
 use std::io::Write;
@@ -44,16 +45,21 @@ jni_table!(
     CallFloatMethod, CallFloatMethodV, CallFloatMethodA,
     CallDoubleMethod, CallDoubleMethodV, CallDoubleMethodA,
     CallVoidMethod, CallVoidMethodV, CallVoidMethodA,
-    GetNonvirtualObjectMethod, GetNonvirtualObjectMethodV, GetNonvirtualObjectMethodA,
-    GetNonvirtualBooleanMethod, GetNonvirtualBooleanMethodV, GetNonvirtualBooleanMethodA,
-    GetNonvirtualByteMethod, GetNonvirtualByteMethodV, GetNonvirtualByteMethodA,
-    GetNonvirtualCharMethod, GetNonvirtualCharMethodV, GetNonvirtualCharMethodA,
-    GetNonvirtualShortMethod, GetNonvirtualShortMethodV, GetNonvirtualShortMethodA,
-    GetNonvirtualIntMethod, GetNonvirtualIntMethodV, GetNonvirtualIntMethodA,
-    GetNonvirtualLongMethod, GetNonvirtualLongMethodV, GetNonvirtualLongMethodA,
-    GetNonvirtualFloatMethod, GetNonvirtualFloatMethodV, GetNonvirtualFloatMethodA,
-    GetNonvirtualDoubleMethod, GetNonvirtualDoubleMethodV, GetNonvirtualDoubleMethodA,
-    GetNonvirtualVoidMethod, GetNonvirtualVoidMethodV, GetNonvirtualVoidMethodA,
+    CallNonvirtualObjectMethod, CallNonvirtualObjectMethodV, CallNonvirtualObjectMethodA,
+    CallNonvirtualBooleanMethod, CallNonvirtualBooleanMethodV, CallNonvirtualBooleanMethodA,
+    CallNonvirtualByteMethod, CallNonvirtualByteMethodV, CallNonvirtualByteMethodA,
+    CallNonvirtualCharMethod, CallNonvirtualCharMethodV, CallNonvirtualCharMethodA,
+    CallNonvirtualShortMethod, CallNonvirtualShortMethodV, CallNonvirtualShortMethodA,
+    CallNonvirtualIntMethod, CallNonvirtualIntMethodV, CallNonvirtualIntMethodA,
+    CallNonvirtualLongMethod, CallNonvirtualLongMethodV, CallNonvirtualLongMethodA,
+    CallNonvirtualFloatMethod, CallNonvirtualFloatMethodV, CallNonvirtualFloatMethodA,
+    CallNonvirtualDoubleMethod, CallNonvirtualDoubleMethodV, CallNonvirtualDoubleMethodA,
+    CallNonvirtualVoidMethod, CallNonvirtualVoidMethodV, CallNonvirtualVoidMethodA,
+    GetFieldID,
+    GetObjectField, GetBooleanField, GetByteField, GetCharField, GetShortField,
+    GetIntField, GetLongField, GetFloatField, GetDoubleField,
+    SetObjectField, SetBooleanField, SetByteField, SetCharField, SetShortField,
+    SetIntField, SetLongField, SetFloatField, SetDoubleField,
     GetStaticMethodID,
     CallStaticObjectMethod, CallStaticObjectMethodV, CallStaticObjectMethodA,
     CallStaticBooleanMethod, CallStaticBooleanMethodV, CallStaticBooleanMethodA,
@@ -65,11 +71,6 @@ jni_table!(
     CallStaticFloatMethod, CallStaticFloatMethodV, CallStaticFloatMethodA,
     CallStaticDoubleMethod, CallStaticDoubleMethodV, CallStaticDoubleMethodA,
     CallStaticVoidMethod, CallStaticVoidMethodV, CallStaticVoidMethodA,
-    GetFieldID,
-    GetObjectField, GetBooleanField, GetByteField, GetCharField, GetShortField,
-    GetIntField, GetLongField, GetFloatField, GetDoubleField,
-    SetObjectField, SetBooleanField, SetByteField, SetCharField, SetShortField,
-    SetIntField, SetLongField, SetFloatField, SetDoubleField,
     GetStaticFieldID,
     GetStaticObjectField, GetStaticBooleanField, GetStaticByteField, GetStaticCharField,
     GetStaticShortField, GetStaticIntField, GetStaticLongField, GetStaticFloatField, GetStaticDoubleField,
@@ -77,7 +78,7 @@ jni_table!(
     SetStaticShortField, SetStaticIntField, SetStaticLongField, SetStaticFloatField, SetStaticDoubleField,
     NewString, GetStringLength, GetStringChars, ReleaseStringChars,
     NewStringUTF, GetStringUTFLength, GetStringUTFChars, ReleaseStringUTFChars,
-    GetArrayLength, NewObjectArray, SetObjectArrayElement,
+    GetArrayLength, NewObjectArray, GetObjectArrayElement, SetObjectArrayElement,
     NewBooleanArray, NewByteArray, NewCharArray, NewShortArray, NewIntArray, NewLongArray,
     NewFloatArray, NewDoubleArray,
     GetBooleanArrayElements, GetByteArrayElements, GetCharArrayElements, GetShortArrayElements,
@@ -348,6 +349,10 @@ struct JavaIds {
     close: *mut c_void,
 }
 
+/// Download progress for the on-screen bar: bytes received / Content-Length (0 = unknown).
+pub static DL_BYTES: AtomicU64 = AtomicU64::new(0);
+pub static DL_TOTAL: AtomicU64 = AtomicU64::new(0);
+
 /// Download `url` into `dest` (streamed to disk) or into a Vec when dest is None.
 /// Returns the collected bytes when streaming is not used.
 pub fn http_get(vm: *mut c_void, url: &str, dest: Option<&Path>, max_bytes: u64) -> Result<Vec<u8>, String> {
@@ -372,7 +377,7 @@ pub fn http_get(vm: *mut c_void, url: &str, dest: Option<&Path>, max_bytes: u64)
         j.call_void(conn, ids.read_timeout, &[30_000u64])?;
 
         let ua_key = j.string("User-Agent")?;
-        let ua_val = j.string("PiratesRecomp/0.3 (Android)")?;
+        let ua_val = j.string("PiratesRecomp/0.3.1 (Android)")?;
         j.call_void(conn, ids.request_property, &[ua_key as u64, ua_val as u64])?;
 
         let method = j.string("GET")?;
@@ -384,6 +389,8 @@ pub fn http_get(vm: *mut c_void, url: &str, dest: Option<&Path>, max_bytes: u64)
             return Err(format!("HTTP {code} for {url}"));
         }
         let content_len = j.call_int(conn, ids.content_length, &[])?;
+        DL_BYTES.store(0, Ordering::Relaxed);
+        DL_TOTAL.store(if content_len > 0 { content_len as u64 } else { 0 }, Ordering::Relaxed);
         if content_len > 0 && content_len as u64 > max_bytes {
             let _ = j.call_void(conn, ids.disconnect, &[]);
             return Err(format!("response too large ({content_len} bytes)"));
@@ -408,6 +415,7 @@ pub fn http_get(vm: *mut c_void, url: &str, dest: Option<&Path>, max_bytes: u64)
             let mut chunk = vec![0u8; n];
             j.get_byte_array(buffer, &mut chunk)?;
             total += n as u64;
+            DL_BYTES.store(total, Ordering::Relaxed);
             if total > max_bytes { return Err(format!("download exceeded {max_bytes} bytes")); }
             if let Some(f) = file.as_mut() {
                 f.write_all(&chunk).map_err(|e| e.to_string())?;
@@ -434,10 +442,15 @@ mod tests {
 
     #[test]
     fn jni_table_layout_matches_jni_h() {
-        assert_eq!(std::mem::size_of::<JniNativeInterface>(), 232 * std::mem::size_of::<*const c_void>());
+        assert_eq!(std::mem::size_of::<JniNativeInterface>(), 233 * std::mem::size_of::<*const c_void>());
         assert_eq!(std::mem::offset_of!(JniNativeInterface, GetMethodID), 33 * 8);
+        assert_eq!(std::mem::offset_of!(JniNativeInterface, CallObjectMethodA), 36 * 8);
+        assert_eq!(std::mem::offset_of!(JniNativeInterface, DeleteLocalRef), 23 * 8);
+        assert_eq!(std::mem::offset_of!(JniNativeInterface, NewObjectA), 30 * 8);
         assert_eq!(std::mem::offset_of!(JniNativeInterface, NewStringUTF), 167 * 8);
-        assert_eq!(std::mem::offset_of!(JniNativeInterface, SetByteArrayRegion), 207 * 8);
-        assert_eq!(std::mem::offset_of!(JniNativeInterface, ExceptionCheck), 227 * 8);
+        assert_eq!(std::mem::offset_of!(JniNativeInterface, GetByteArrayRegion), 200 * 8);
+        assert_eq!(std::mem::offset_of!(JniNativeInterface, SetByteArrayRegion), 208 * 8);
+        assert_eq!(std::mem::offset_of!(JniNativeInterface, DeleteWeakGlobalRef), 227 * 8);
+        assert_eq!(std::mem::offset_of!(JniNativeInterface, ExceptionCheck), 228 * 8);
     }
 }

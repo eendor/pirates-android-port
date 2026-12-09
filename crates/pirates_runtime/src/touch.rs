@@ -295,6 +295,78 @@ pub fn pointer(id: i32, phase: Phase, x: f32, y: f32) {
     }
 }
 
+/// 4x5 bitmap glyphs, one byte per row, bit 3 = leftmost pixel.
+fn glyph(c: char) -> [u8; 5] {
+    match c {
+        'A' => [0b0110, 0b1001, 0b1111, 0b1001, 0b1001],
+        'B' => [0b1110, 0b1001, 0b1110, 0b1001, 0b1110],
+        'C' => [0b0111, 0b1000, 0b1000, 0b1000, 0b0111],
+        'D' => [0b1110, 0b1001, 0b1001, 0b1001, 0b1110],
+        'E' => [0b1111, 0b1000, 0b1110, 0b1000, 0b1111],
+        'F' => [0b1111, 0b1000, 0b1110, 0b1000, 0b1000],
+        'G' => [0b0111, 0b1000, 0b1011, 0b1001, 0b0111],
+        'H' => [0b1001, 0b1001, 0b1111, 0b1001, 0b1001],
+        'I' => [0b1111, 0b0110, 0b0110, 0b0110, 0b1111],
+        'J' => [0b0111, 0b0001, 0b0001, 0b1001, 0b0110],
+        'K' => [0b1001, 0b1010, 0b1100, 0b1010, 0b1001],
+        'L' => [0b1000, 0b1000, 0b1000, 0b1000, 0b1111],
+        'M' => [0b1001, 0b1111, 0b1111, 0b1001, 0b1001],
+        'N' => [0b1001, 0b1101, 0b1011, 0b1001, 0b1001],
+        'O' => [0b0110, 0b1001, 0b1001, 0b1001, 0b0110],
+        'P' => [0b1110, 0b1001, 0b1110, 0b1000, 0b1000],
+        'R' => [0b1110, 0b1001, 0b1110, 0b1010, 0b1001],
+        'S' => [0b0111, 0b1000, 0b0110, 0b0001, 0b1110],
+        'T' => [0b1111, 0b0110, 0b0110, 0b0110, 0b0110],
+        'U' => [0b1001, 0b1001, 0b1001, 0b1001, 0b0110],
+        'V' => [0b1001, 0b1001, 0b1001, 0b0110, 0b0110],
+        'W' => [0b1001, 0b1001, 0b1111, 0b1111, 0b1001],
+        'X' => [0b1001, 0b0110, 0b0110, 0b0110, 0b1001],
+        'Y' => [0b1001, 0b1001, 0b0110, 0b0110, 0b0110],
+        'Z' => [0b1111, 0b0001, 0b0110, 0b1000, 0b1111],
+        '0' => [0b0110, 0b1001, 0b1011, 0b1001, 0b0110],
+        '1' => [0b0110, 0b0010, 0b0010, 0b0010, 0b0111],
+        '2' => [0b0110, 0b1001, 0b0011, 0b0100, 0b1111],
+        '3' => [0b1110, 0b0001, 0b0110, 0b0001, 0b1110],
+        '4' => [0b0001, 0b0011, 0b0101, 0b1111, 0b0001],
+        '5' => [0b1111, 0b1000, 0b1110, 0b0001, 0b1110],
+        '6' => [0b0110, 0b1000, 0b1110, 0b1001, 0b0110],
+        '7' => [0b1111, 0b0001, 0b0010, 0b0100, 0b0100],
+        '8' => [0b0110, 0b1001, 0b0110, 0b1001, 0b0110],
+        '9' => [0b0110, 0b1001, 0b0111, 0b0001, 0b0110],
+        '.' => [0, 0, 0, 0, 0b0110],
+        '/' => [0b0001, 0b0010, 0b0010, 0b0100, 0b1000],
+        '%' => [0b1100, 0b1101, 0b0010, 0b1011, 0b0011],
+        '(' => [0b0010, 0b0100, 0b1000, 0b0100, 0b0010],
+        ')' => [0b0100, 0b0010, 0b0001, 0b0010, 0b0100],
+        ':' => [0, 0b0110, 0, 0b0110, 0],
+        '-' => [0, 0, 0b0111, 0, 0],
+        _ => [0; 5],
+    }
+}
+
+/// Centred one-line text made of small coloured quads (no font assets needed).
+fn add_text(quads: &mut Vec<Quad>, text: &str, cx: f32, y: f32, px: f32, color: [f32; 4]) {
+    let step = px * 5.0;
+    let total_w = text.chars().count() as f32 * step - px;
+    let mut x = cx - total_w / 2.0;
+    for c in text.chars() {
+        if c != ' ' {
+            for (row, &bits) in glyph(c).iter().enumerate() {
+                for col in 0..4 {
+                    if bits & (0b1000 >> col) != 0 {
+                        quads.push(Quad {
+                            rect: Rect::new(x + col as f32 * px, y + row as f32 * px, px * 0.92, px * 0.92),
+                            color,
+                            picture: None,
+                        });
+                    }
+                }
+            }
+        }
+        x += step;
+    }
+}
+
 /// Called once per presented frame: advances timers and describes the overlay.
 pub fn frame(sw: f32, sh: f32, guest_w: f32, guest_h: f32) -> Ui {
     let game = game_rect((sw, sh));
@@ -331,6 +403,48 @@ pub fn frame(sw: f32, sh: f32, guest_w: f32, guest_h: f32) -> Ui {
             .filter(|b| t.grabs.iter().any(|g| matches!(g.1, Grab::Button { action, .. } if action == b.action)))
             .map(|b| Quad { rect: b.rect, color: [1.0, 0.85, 0.35, 0.35], picture: None }),
     );
+    if crate::update::downloading() {
+        // First-launch game-data download: a bar so the black screen before
+        // the guest boots reads as "working", not "crashed".
+        let (done, total) = crate::update::progress();
+        let bw = t.screen.0 * 0.6;
+        let bh = 28.0;
+        let bx = (t.screen.0 - bw) / 2.0;
+        let by = t.screen.1 * 0.62;
+        quads.push(Quad {
+            rect: Rect::new(bx, by, bw, bh),
+            color: [0.12, 0.12, 0.12, 0.92],
+            picture: None,
+        });
+        if total > 0 && done > 0 {
+            let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+            quads.push(Quad {
+                rect: Rect::new(bx + 3.0, by + 3.0, (bw - 6.0) * frac, bh - 6.0),
+                color: [0.25, 0.35 + 0.5 * frac, 0.35, 0.98],
+                picture: None,
+            });
+        }
+        let px = (t.screen.0 / 2400.0 * 15.0).max(7.0);
+        let cx = t.screen.0 / 2.0;
+        let (title, sub): (&str, String) = if total == 0 {
+            ("CHECKING FOR UPDATES", "PLEASE KEEP THE SCREEN ON".to_string())
+        } else {
+            let pct = if total > 0 { done * 100 / total } else { 0 };
+            let sub = format!(
+                "{} MB / {} MB ({}%)",
+                done / (1024 * 1024),
+                total / (1024 * 1024),
+                pct
+            );
+            if done < total {
+                ("DOWNLOADING GAME DATA", sub)
+            } else {
+                ("VERIFYING GAME DATA", sub)
+            }
+        };
+        add_text(&mut quads, title, cx, by - px * 7.0, px, [1.0, 1.0, 1.0, 0.98]);
+        add_text(&mut quads, &sub, cx, by + bh + px * 1.5, px * 0.72, [0.82, 0.82, 0.82, 0.95]);
+    }
     let keyboard = std::mem::take(&mut t.keyboard_changed).then_some(t.keyboard);
     // Calling into Java can take a while; do it without holding the lock.
     drop(t);

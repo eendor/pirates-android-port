@@ -769,7 +769,11 @@ fn value_name(cpu: &mut GuestCpu, s: &ShimState) -> String {
 fn query_value(cpu: &mut GuestCpu, s: &mut ShimState) -> u32 {
     let name = value_name(cpu, s);
     let (kind_out, dst, size) = (arg(cpu, 3), arg(cpu, 4), arg(cpu, 5));
-    let Some((kind, data)) = registry(s).get(&name).cloned() else { return 2 };
+    let Some((kind, data)) = registry(s).get(&name).cloned() else {
+        crate::log_line(&format!("REG query {name} -> missing"));
+        return 2;
+    };
+    crate::log_line(&format!("REG query {name} -> kind={kind} len={}", data.len()));
     if kind_out != 0 {
         cpu.mem.write_u32(kind_out, kind);
     }

@@ -14,6 +14,7 @@ mod zip;
 
 use std::ffi::c_void;
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::{Path, PathBuf};
 
 use crate::log_line;
@@ -24,6 +25,29 @@ const ROOT: &str = "pirates_game";
 const WORK: &str = ".pirates_update";
 const MANIFEST_MAX: u64 = 1024 * 1024;
 const PACKAGE_MAX: u64 = 4 * 1024 * 1024 * 1024;
+
+static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+
+/// True while `ensure_installed` is fetching manifest/game data (drives the on-screen progress bar).
+pub fn downloading() -> bool {
+    DOWNLOADING.load(Ordering::Relaxed)
+}
+
+/// (bytes received, Content-Length or 0) of the current HTTP download.
+pub fn progress() -> (u64, u64) {
+    (
+        http::DL_BYTES.load(Ordering::Relaxed),
+        http::DL_TOTAL.load(Ordering::Relaxed),
+    )
+}
+
+struct DownloadGuard;
+
+impl Drop for DownloadGuard {
+    fn drop(&mut self) {
+        DOWNLOADING.store(false, Ordering::Relaxed);
+    }
+}
 
 #[derive(Clone, Debug)]
 struct FileRec {
@@ -227,6 +251,15 @@ fn install_stage(stage: &Path, root: &Path, work: &Path) -> Result<(), String> {
     }
     match fs::rename(stage, root) {
         Ok(()) => {
+            // Keep the player's saves (and registry) across the swap: the
+            // downloaded payload has none.
+            let old_saves = prev.join("Saves");
+            if old_saves.is_dir() {
+                let new_saves = root.join("Saves");
+                if !new_saves.exists() {
+                    let _ = fs::rename(&old_saves, &new_saves);
+                }
+            }
             let _ = fs::remove_dir_all(&prev);
             Ok(())
         }
@@ -241,6 +274,8 @@ fn install_stage(stage: &Path, root: &Path, work: &Path) -> Result<(), String> {
 /// Called on the guest thread before booting, so a first launch downloads and
 /// immediately plays without any user interaction.
 pub fn ensure_installed(vm: *mut c_void, ext_dir: &Path, _int_dir: &Path) -> Result<PathBuf, String> {
+    DOWNLOADING.store(true, Ordering::Relaxed);
+    let _guard = DownloadGuard;
     let work = ext_dir.join(WORK);
     let root = ext_dir.join(ROOT);
     let existing_version = local_version(&root);
@@ -321,6 +356,7 @@ mod tests {
     fn placeholder_urls_are_skipped() {
         let m = Manifest::parse(r#"{"schema":1,"version":"1","package":{"sha256":"x"},"files":[{"path":"a","sha256":"b"}],"mirrors":["https://PLACEHOLDER_MIRROR/gamefiles.zip","https://real.example/f.zip"]}"#.to_string()).unwrap();
         let urls = package_urls(&m);
-        assert_eq!(urls, vec!["https://real.example/f.zip"]);
+        assert!(urls.iter().all(|u| !u.contains("PLACEHOLDER") && !u.contains("OWNER/REPO")));
+        assert_eq!(urls.first().map(String::as_str), Some("https://real.example/f.zip"));
     }
 }

@@ -34,10 +34,14 @@ fn alloc_voice() -> u32 {
 /// Load a RIFF image that lives in guest memory; its own header gives the size.
 fn load_image(cpu: &mut GuestCpu, handle: u32, ptr: u32) -> u32 {
     if ptr == 0 || cpu.mem.read_u32(ptr) != u32::from_le_bytes(*b"RIFF") {
+        crate::log_line(&format!("AIL load_image: not RIFF (ptr {ptr:#x})"));
         return 0;
     }
     let len = (cpu.mem.read_u32(ptr + 4) as usize).saturating_add(8);
-    let Some(sound) = cpu.mem.bytes(ptr, len).and_then(decode_wav) else { return 0 };
+    let Some(sound) = cpu.mem.bytes(ptr, len).and_then(decode_wav) else {
+        crate::log_line(&format!("AIL load_image: decode failed (len {len})"));
+        return 0;
+    };
     with_voice(handle, |v| {
         v.stop();
         v.sound = Some(sound);
@@ -95,6 +99,28 @@ pub(super) fn dispatch(cpu: &mut GuestCpu, s: &mut ShimState, name: &str) {
     let f = |i: usize| f32::from_bits(a[i]);
     let handle = a[0];
 
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static LOGGED: AtomicUsize = AtomicUsize::new(0);
+        let short = base.trim_start_matches("_AIL_");
+        let interesting = matches!(
+            short,
+            "startup"
+                | "open_digital_driver"
+                | "allocate_sample_handle"
+                | "allocate_3D_sample_handle"
+                | "set_named_sample_file"
+                | "set_3D_sample_file"
+                | "start_sample"
+                | "start_3D_sample"
+                | "start_stream"
+                | "set_sample_volume_pan"
+                | "set_stream_volume_pan"
+        );
+        if interesting && LOGGED.fetch_add(1, Ordering::Relaxed) < 300 {
+            crate::log_line(&format!("AIL {short} h={handle:#x} a1={:#x} a2={:#x}", a[1], a[2]));
+        }
+    }
     let ret = match base.trim_start_matches("_AIL_") {
         "startup" => {
             ensure_backend_started();
@@ -134,6 +160,7 @@ pub(super) fn dispatch(cpu: &mut GuestCpu, s: &mut ShimState, name: &str) {
         "open_stream" => {
             let path = super::read_guest_cstr(cpu, a[1]);
             let sound = resolve_guest_file(s, &path).and_then(|(data, _)| decode_wav(&data));
+            crate::log_line(&format!("AIL open_stream {path:?} -> {}", sound.is_some()));
             match sound {
                 Some(sound) => {
                     let h = alloc_voice();
@@ -252,7 +279,14 @@ pub(super) fn dispatch(cpu: &mut GuestCpu, s: &mut ShimState, name: &str) {
             respatialize(&s.miles, handle);
             0
         }
-        _ => 0,
+        _ => {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static UNHANDLED: AtomicUsize = AtomicUsize::new(0);
+            if UNHANDLED.fetch_add(1, Ordering::Relaxed) < 100 {
+                crate::log_line(&format!("AIL unhandled {}", base.trim_start_matches("_AIL_")));
+            }
+            0
+        }
     };
     ret_stdcall(cpu, words, ret);
 }

@@ -119,11 +119,18 @@ def main() -> int:
 
     entries: list[tuple[str, Path]] = [(EXE_NAME, exe)]
     for name in FPK_NAMES:
-        p = assets_dir / name
-        if not p.is_file():
-            print(f"Missing {p}", file=sys.stderr)
+        if not (assets_dir / name).is_file():
+            print(f"Missing {assets_dir / name}", file=sys.stderr)
             return 1
-        entries.append((f"Assets/{name}", p))
+    # Full Assets tree: FPK archives plus the loose files the game loads by
+    # path (Sounds/*.wav samples, Bink/*.mjv+*.wav movies, Interface, Shaders).
+    # Shipping only the FPKs left the game silent and without intro movies.
+    asset_files = sorted(p for p in assets_dir.rglob("*") if p.is_file())
+    if not asset_files:
+        print(f"No files under {assets_dir}", file=sys.stderr)
+        return 1
+    for p in asset_files:
+        entries.append((f"Assets/{p.relative_to(assets_dir).as_posix()}", p))
 
     zip_path = out_dir / "gamefiles.zip"
     print(f"Packing {len(entries)} files into {zip_path.relative_to(ROOT)} (stored, no recompression)...")

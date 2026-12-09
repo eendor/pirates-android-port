@@ -103,6 +103,7 @@ extern "C" {
 
 const HWND: u32 = 0x0001_0002;
 static GUEST_STARTED: AtomicBool = AtomicBool::new(false);
+static GUEST_BOOTED: AtomicBool = AtomicBool::new(false);
 static ACTIVITY: AtomicUsize = AtomicUsize::new(0);
 
 /// The game is gone (it quit or crashed). Close the activity and end the
@@ -273,6 +274,7 @@ fn spawn_guest_thread(vm: *mut c_void, ext_dir: String, int_dir: String) {
                     crate::log_line(&format!("Booting recompiled Pirates!.exe from {} (assets={})", exe.display(), assets.display()));
                     // mount_dir tries known archive names when Android denies readdir.
                     let assets_opt = assets.is_dir().then_some(assets.as_path());
+                    GUEST_BOOTED.store(true, Ordering::SeqCst);
                     let run = std::panic::AssertUnwindSafe(|| crate::boot_from_paths(&exe, assets_opt, u64::MAX));
                     let Ok(result) = std::panic::catch_unwind(run) else { quit_app() };
                     match result {
@@ -311,6 +313,14 @@ unsafe extern "C" fn on_window_created(act: *mut ANativeActivity, win: *mut ANat
     let ext = path((*act).externalDataPath, "/sdcard/Android/data/com.pirates.recomp/files");
     let int = path((*act).internalDataPath, "");
     spawn_guest_thread((*act).vm, ext, int);
+    // Present frames (download progress bar) until the guest boots and
+    // starts presenting its own frames.
+    thread::spawn(|| {
+        while !GUEST_BOOTED.load(Ordering::SeqCst) {
+            crate::gpu::present();
+            thread::sleep(Duration::from_millis(33));
+        }
+    });
 }
 
 unsafe extern "C" fn on_window_destroyed(_act: *mut ANativeActivity, win: *mut ANativeWindow) {
