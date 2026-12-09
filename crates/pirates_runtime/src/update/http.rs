@@ -377,7 +377,7 @@ pub fn http_get(vm: *mut c_void, url: &str, dest: Option<&Path>, max_bytes: u64)
         j.call_void(conn, ids.read_timeout, &[30_000u64])?;
 
         let ua_key = j.string("User-Agent")?;
-        let ua_val = j.string("PiratesRecomp/0.3.1 (Android)")?;
+        let ua_val = j.string("PiratesRecomp/0.3.2 (Android)")?;
         j.call_void(conn, ids.request_property, &[ua_key as u64, ua_val as u64])?;
 
         let method = j.string("GET")?;
