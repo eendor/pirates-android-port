@@ -1,0 +1,14 @@
+{
+  "_comment": "EDIT THIS FILE with your real URLs, then run: python scripts/package_release.py",
+  "version": "1.0.0",
+  "versionCode": 3,
+  "github_repo": "eendor/pirates-android-port",
+  "manifest_urls": [
+    "https://github.com/eendor/pirates-android-port/releases/latest/download/version.json",
+    "https://huggingface.co/rodnee/pirates-android-gamefiles/resolve/main/version.json"
+  ],
+  "package_urls": [
+    "https://huggingface.co/rodnee/pirates-android-gamefiles/resolve/main/gamefiles.zip"
+  ],
+  "notes": "Lean APK + auto-download game data. version.json is the hashed update manifest; gamefiles.zip is the first-install / update payload."
+}

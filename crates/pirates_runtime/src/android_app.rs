@@ -209,22 +209,48 @@ unsafe fn handle_input_event(ev: *const AInputEvent) -> c_int {
     }
 }
 
-fn spawn_guest_thread(ext_dir: String, int_dir: String) {
+/// A raw JavaVM pointer is only used to attach this thread for HTTP downloads.
+struct VmPtr(*mut c_void);
+// SAFETY: the JavaVM lives for the whole process; we attach/detach per call.
+unsafe impl Send for VmPtr {}
+
+impl VmPtr {
+    // A method keeps the closure capturing the whole (Send) wrapper rather
+    // than just the raw-pointer field.
+    fn get(&self) -> *mut c_void { self.0 }
+}
+
+fn spawn_guest_thread(vm: *mut c_void, ext_dir: String, int_dir: String) {
     if GUEST_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
+    let vm = VmPtr(vm);
     std::panic::set_hook(Box::new(|info| crate::log_line(&format!("PANIC: {info}"))));
     thread::Builder::new()
         .name("pirates_guest".into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
-            let candidates = [
+            // The APK ships no game data. Fetch it (or a newer version) from
+            // the configured mirrors, then boot immediately.
+            let ext_path = PathBuf::from(&ext_dir);
+            let int_path = PathBuf::from(&int_dir);
+            let updated = match crate::update::ensure_installed(vm.get(), &ext_path, &int_path) {
+                Ok(root) => Some(root),
+                Err(e) => {
+                    crate::log_line(&format!("Game data update failed: {e}"));
+                    None
+                }
+            };
+            let mut candidates = Vec::new();
+            if let Some(root) = updated { candidates.push(root); }
+            candidates.extend([
+                ext_path.join("pirates_game"),
                 PathBuf::from(&int_dir),
                 PathBuf::from(&ext_dir),
                 PathBuf::from("/sdcard/Android/data/com.pirates.recomp/files"),
                 PathBuf::from("/sdcard/Pirates"),
                 PathBuf::from("/data/local/tmp/pirates_game"),
-            ];
+            ]);
             let mut found_exe = None;
             for dir in &candidates {
                 let exe = dir.join("Pirates!.exe");
@@ -284,7 +310,7 @@ unsafe extern "C" fn on_window_created(act: *mut ANativeActivity, win: *mut ANat
     };
     let ext = path((*act).externalDataPath, "/sdcard/Android/data/com.pirates.recomp/files");
     let int = path((*act).internalDataPath, "");
-    spawn_guest_thread(ext, int);
+    spawn_guest_thread((*act).vm, ext, int);
 }
 
 unsafe extern "C" fn on_window_destroyed(_act: *mut ANativeActivity, win: *mut ANativeWindow) {

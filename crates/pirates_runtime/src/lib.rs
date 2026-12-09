@@ -7,6 +7,7 @@ pub mod lifted_iat;
 pub mod scene;
 pub mod touch;
 pub mod shims;
+pub mod update;
 
 #[cfg(target_os = "android")]
 pub mod android_app;

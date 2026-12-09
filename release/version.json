@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "version": "1.0.0",
+  "versionCode": 3,
+  "game": "Sid Meier's Pirates! (2004)",
+  "install": {
+    "root": "pirates_game",
+    "exe": "Pirates!.exe",
+    "assets": "Assets",
+    "layout_note": "Unzip contents into the app's files dir; the APK then boots Pirates!.exe immediately."
+  },
+  "package": {
+    "file": "gamefiles.zip",
+    "size": 851073464,
+    "sha256": "160cdcd43b2df664b15f30acc2f9e69296f08618f9f43983d72200e4beea2c38",
+    "compression": "stored"
+  },
+  "mirrors": [
+    "https://huggingface.co/rodnee/pirates-android-gamefiles/resolve/main/gamefiles.zip"
+  ],
+  "manifest_urls": [
+    "https://github.com/eendor/pirates-android-port/releases/latest/download/version.json",
+    "https://huggingface.co/rodnee/pirates-android-gamefiles/resolve/main/version.json"
+  ],
+  "files": [
+    {
+      "path": "Pirates!.exe",
+      "size": 3323288,
+      "sha256": "6e88b90e4e2e30248d9e4de747b521cc03822b7ffeb214fd272b8ad1817447c9"
+    },
+    {
+      "path": "Assets/Pak0.FPK",
+      "size": 104860652,
+      "sha256": "782eb0bdaaf3c53a3ee9114b7d98495b0ace9245536475d3cbbf9e86faae3da2"
+    },
+    {
+      "path": "Assets/Pak1.FPK",
+      "size": 104860268,
+      "sha256": "621c31b5b27d2121106946807cea2b40e4ef50b5f950920de3444a480a36bb4d"
+    },
+    {
+      "path": "Assets/Pak2.FPK",
+      "size": 104859744,
+      "sha256": "30de631a481dbd594f337931f4eb7742b57584e3928fdabd9a1b71723dfe6cd4"
+    },
+    {
+      "path": "Assets/Pak3.FPK",
+      "size": 104860540,
+      "sha256": "0e9f459c694d66f6469b0dea5633ed0af013bad89b721f959a9495b140da5353"
+    },
+    {
+      "path": "Assets/Pak4.FPK",
+      "size": 104860340,
+      "sha256": "3c0c2e4610dd19d17674fb552982b385ba837ff51354b65770a1c0c3172dc80b"
+    },
+    {
+      "path": "Assets/Pak5.FPK",
+      "size": 104860644,
+      "sha256": "9927af49f3515c24e1168147207b5863f31c84ff0f8fcf79fa1a0fe7d61a8aa7"
+    },
+    {
+      "path": "Assets/Pak6.FPK",
+      "size": 104860528,
+      "sha256": "0eccda86c0dc74710727f49b87d3849ce3ebb514bb227648860609aba6c3503c"
+    },
+    {
+      "path": "Assets/Pak7.FPK",
+      "size": 104860500,
+      "sha256": "3fe18bba1e63dbf489a2efb2a9b04bf01d6ff1c25ebda3fbd7cc21743ecb8dfc"
+    },
+    {
+      "path": "Assets/Pak8.FPK",
+      "size": 8485056,
+      "sha256": "babb05d66fc10ac0be5ba463f2d8ae070ee5329473f3a02296c718458ea2a692"
+    },
+    {
+      "path": "Assets/lang0.FPK",
+      "size": 380720,
+      "sha256": "92942a49330b403b4f8390171ebd931bef7a60c1f4069dbe58e423bc8b101f99"
+    }
+  ],
+  "notes": "Lean APK + auto-download game data. version.json is the hashed update manifest; gamefiles.zip is the first-install / update payload."
+}
