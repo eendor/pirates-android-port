@@ -1503,9 +1503,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     match lift_insn(insn, fva, next_fva, &labels) {
                         Some(mut stmt) => {
                             lifted_insns += 1;
-                            // The game's frame limiter (cmp eax, 31 ms): no cap.
-                            if insn.ip32() == 0x0047_2890 {
-                                stmt = stmt.replace("0x0000001fu32", "0x00000000u32");
+                            // The game's three frame limiters (cmp eax, 30 or 31 ms): no cap.
+                            if matches!(insn.ip32(), 0x0043_9b60 | 0x0047_2890 | 0x0048_e5b1) {
+                                stmt = stmt.replace("0x0000001eu32", "0x00000000u32").replace("0x0000001fu32", "0x00000000u32");
+                            }
+                            // The delay helpers behind the other limiters take the
+                            // duration in edi: clamp it to 16 ms so pacing targets 60 fps.
+                            if matches!(insn.ip32(), 0x0043_9b40 | 0x0048_e57c) {
+                                stmt.push_str(" cpu.edi = cpu.edi.min(16);");
+                            }
+                            if insn.ip32() == 0x0047_2870 {
+                                stmt.push_str(" cpu.ebx = cpu.ebx.min(16);");
                             }
                             if !stmt.is_empty() {
                                 code.push_str("                ");

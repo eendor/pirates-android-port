@@ -50,7 +50,9 @@ opt-level = 3
 # Shipping build for the phone (see build_apk.ps1).
 [profile.android]
 inherits = "release"
-opt-level = 2
+opt-level = 3
+codegen-units = 1
+lto = "fat"
 
 [profile.android.package.pirates_runtime]
 opt-level = 3

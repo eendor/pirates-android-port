@@ -1,18 +1,21 @@
 //! GLES3 backend for the D3D9 bridge. Transform and lighting stay on the CPU
 //! (in `shims::draw`); this module rasterizes clip-space triangles.
 //!
-//! Everything here runs on the guest thread, which owns the EGL context. All
+//! A render thread owns the EGL context, so the driver's work runs beside the
+//! game instead of inside it. The public functions copy what they need and
+//! queue it. All
 //! render targets store their rows top-first (the vertex shader flips Y), so
 //! uploaded textures and rendered ones sample identically.
 mod gl;
 
 use crate::touch;
 use gl::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_void, CString};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
 
 /// Window published by the activity thread (0 = none). Holds one native reference.
 pub static WINDOW: AtomicUsize = AtomicUsize::new(0);
@@ -74,7 +77,7 @@ pub struct Model<'a> {
     /// D3D primitive types 4, 5 and 6 have the same numbers in GL.
     pub mode: u32,
     pub count: u32,
-    pub verts: &'a [u8],
+    pub verts: std::borrow::Cow<'a, [u8]>,
     pub stride: u32,
     /// Byte offsets within a vertex.
     pub normal: Option<usize>,
@@ -86,6 +89,7 @@ pub struct Model<'a> {
     pub transform: Transform,
 }
 
+#[derive(Clone, Copy)]
 pub struct Transform {
     pub mvp: [f32; 16],
     pub world: [f32; 16],
@@ -279,7 +283,6 @@ struct Uniforms {
 }
 
 struct Gpu {
-    bound: bool,
     display: Handle,
     config: Handle,
     context: Handle,
@@ -302,32 +305,54 @@ struct Gpu {
     targets: HashMap<u32, Fbo>,
 }
 
-// Guest threads take turns, so the context follows whichever one is drawing.
-static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
-unsafe impl Send for Gpu {}
+type Command = Box<dyn FnOnce(&mut Gpu) + Send>;
 
-fn with<R>(f: impl FnOnce(&mut Gpu) -> R) -> Option<R> {
-    let mut slot = GPU.lock().ok()?;
-    if slot.is_none() {
-        *slot = unsafe { Gpu::new() };
-    }
-    let gpu = slot.as_mut()?;
-    if !gpu.bound {
-        let surface = if gpu.surface.is_null() { gpu.pbuffer } else { gpu.surface };
-        unsafe { eglMakeCurrent(gpu.display, surface, surface, gpu.context) };
-        gpu.bound = true;
-    }
-    Some(f(gpu))
+/// The game's side of the queue.
+struct Front {
+    queue: Sender<Command>,
+    shown: Receiver<()>,
+    /// Frames queued but not yet on screen.
+    waiting: u32,
+    /// Mirrors of what the render thread holds, so questions need no round trip.
+    targets: HashSet<u32>,
+    textures: HashMap<u32, u64>,
+    shown_tx: Sender<()>,
 }
 
-/// Unbind the context before another guest thread runs.
-pub fn release_thread() {
-    if let Ok(mut slot) = GPU.lock() {
-        if let Some(gpu) = slot.as_mut().filter(|g| g.bound) {
-            unsafe { eglMakeCurrent(gpu.display, null_mut(), null_mut(), null_mut()) };
-            gpu.bound = false;
+static GAME_SIDE: OnceLock<Mutex<Front>> = OnceLock::new();
+
+fn front() -> std::sync::MutexGuard<'static, Front> {
+    GAME_SIDE
+        .get_or_init(|| {
+            let (queue, commands) = channel::<Command>();
+            let (shown_tx, shown) = channel();
+            std::thread::Builder::new()
+                .name("render".into())
+                .spawn(move || render(commands))
+                .expect("render thread");
+            Mutex::new(Front { queue, shown, waiting: 0, targets: HashSet::new(), textures: HashMap::new(), shown_tx })
+        })
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn render(commands: Receiver<Command>) {
+    crate::pin_big_cores();
+    let Some(mut gpu) = (unsafe { Gpu::new() }) else { return };
+    loop {
+        match commands.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok(command) => command(&mut gpu),
+            // Idle: let go of a window the activity has taken away.
+            Err(RecvTimeoutError::Timeout) => unsafe {
+                gpu.sync_surface();
+            },
+            Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+fn send(front: &Front, command: impl FnOnce(&mut Gpu) + Send + 'static) {
+    let _ = front.queue.send(Box::new(command));
 }
 
 unsafe fn compile(kind: u32, source: &str) -> u32 {
@@ -495,7 +520,6 @@ impl Gpu {
         crate::log_line("GLES3 renderer ready");
 
         Some(Self {
-            bound: true,
             display,
             config,
             context,
@@ -610,6 +634,9 @@ impl Gpu {
         }
         let Some(t) = tex else { return 0 };
         let stale = self.textures.get(&t.key).map_or(true, |c| c.serial != t.serial);
+        if stale && t.pixels.is_empty() {
+            return 0;
+        }
         if stale {
             if let Some(old) = self.textures.remove(&t.key) {
                 glDeleteTextures(1, &old.name);
@@ -852,7 +879,9 @@ const STAGING: u32 = u32::MAX;
 /// The guest copied CPU pixels (0xAARRGGBB) straight onto the screen.
 pub fn upload_backbuffer(w: u32, h: u32, pixels: &[u32]) {
     let rgba: Vec<u32> = pixels.iter().map(|p| p.swap_bytes().rotate_right(8)).collect();
-    with(|g| unsafe {
+    let mut f = front();
+    f.targets.extend([STAGING, 0]);
+    send(&f, move |g| unsafe {
         // Writing straight into the screen's texture lost the picture on this
         // phone once something was drawn over it (movie subtitles). Upload to
         // a spare surface and copy that onto the screen as a drawing step.
@@ -872,19 +901,23 @@ pub fn upload_backbuffer(w: u32, h: u32, pixels: &[u32]) {
     });
 }
 
-/// The picture of a render target as 0xAARRGGBB rows, top first.
+/// The picture of a render target as 0xAARRGGBB rows, top first. Waits for the
+/// queued drawing to finish.
 pub fn read_target(key: u32) -> Option<(u32, u32, Vec<u32>)> {
-    with(|g| unsafe {
-        let (fbo, w, h) = g.targets.get(&key).map(|f| (f.fbo, f.w, f.h))?;
-        let mut out = vec![0u32; (w * h) as usize];
-        glBindFramebuffer(FRAMEBUFFER, fbo);
-        glReadPixels(0, 0, w as i32, h as i32, RGBA, UNSIGNED_BYTE, out.as_mut_ptr().cast());
-        for p in &mut out {
-            *p = (*p & 0xff00_ff00) | ((*p & 0xff) << 16) | ((*p >> 16) & 0xff);
-        }
-        Some((w, h, out))
-    })
-    .flatten()
+    let (answer, result) = channel();
+    send(&front(), move |g| unsafe {
+        let picture = g.targets.get(&key).map(|f| (f.fbo, f.w, f.h)).map(|(fbo, w, h)| {
+            let mut out = vec![0u32; (w * h) as usize];
+            glBindFramebuffer(FRAMEBUFFER, fbo);
+            glReadPixels(0, 0, w as i32, h as i32, RGBA, UNSIGNED_BYTE, out.as_mut_ptr().cast());
+            for p in &mut out {
+                *p = (*p & 0xff00_ff00) | ((*p & 0xff) << 16) | ((*p >> 16) & 0xff);
+            }
+            (w, h, out)
+        });
+        let _ = answer.send(picture);
+    });
+    result.recv().ok().flatten()
 }
 
 /// The screen picture. It has no alpha: it is always opaque.
@@ -895,12 +928,65 @@ pub fn read_backbuffer(w: u32, h: u32) -> Option<Vec<u32>> {
 }
 
 pub fn draw(d: &Draw) {
-    with(|g| unsafe { g.draw(d) });
+    let mut f = front();
+    f.targets.insert(d.target.key);
+    let textures: [Option<(u32, u64, usize, usize, Vec<u32>)>; 2] = std::array::from_fn(|unit| {
+        let t = d.textures[unit].as_ref()?;
+        // Pixels travel only when the render thread doesn't have them yet.
+        let rendered = d.texture_keys[unit] != 0 && f.targets.contains(&d.texture_keys[unit]);
+        let fresh = !rendered && f.textures.insert(t.key, t.serial) != Some(t.serial);
+        Some((t.key, t.serial, t.w, t.h, if fresh { t.pixels.to_vec() } else { Vec::new() }))
+    });
+    let (target, viewport, texture_keys) = (d.target, d.viewport, d.texture_keys);
+    let (rs, stage0, stage1) = (*d.rs, *d.stage0, *d.stage1);
+    let samplers = [*d.samplers[0], *d.samplers[1]];
+    let mut screen = (Vec::new(), Vec::new());
+    let mut model = None;
+    match &d.geometry {
+        Geometry::Screen { verts, indices } => screen = (verts.to_vec(), indices.to_vec()),
+        Geometry::Model(m) => {
+            model = Some(Model {
+                mode: m.mode,
+                count: m.count,
+                verts: std::borrow::Cow::Owned(m.verts.to_vec()),
+                stride: m.stride,
+                normal: m.normal,
+                diffuse: m.diffuse,
+                uv0: m.uv0,
+                uv1: m.uv1,
+                indices: m.indices.as_ref().map(|(data, wide)| (std::borrow::Cow::Owned(data.to_vec()), *wide)),
+                transform: m.transform,
+            })
+        }
+    }
+    send(&f, move |g| unsafe {
+        let textures = [0, 1].map(|unit| {
+            textures[unit].as_ref().map(|(key, serial, w, h, pixels)| Texture { key: *key, serial: *serial, w: *w, h: *h, pixels })
+        });
+        let geometry = match model {
+            Some(m) => Geometry::Model(m),
+            None => Geometry::Screen { verts: &screen.0, indices: &screen.1 },
+        };
+        g.draw(&Draw {
+            target,
+            viewport,
+            rs: &rs,
+            stage0: &stage0,
+            stage1: &stage1,
+            samplers: [&samplers[0], &samplers[1]],
+            textures,
+            texture_keys,
+            geometry,
+        });
+    });
 }
 
 /// D3D Clear: flags 1 = color, 2 = depth, 4 = stencil. Rects are x0,y0,x1,y1.
 pub fn clear(target: Target, rects: &[[u32; 4]], flags: u32, color: u32, depth: f32, stencil: u32) {
-    with(|g| unsafe {
+    let rects = rects.to_vec();
+    let mut f = front();
+    f.targets.insert(target.key);
+    send(&f, move |g| unsafe {
         g.bind_target(target);
         glColorMask(1, 1, 1, 1);
         glDepthMask(1);
@@ -921,7 +1007,7 @@ pub fn clear(target: Target, rects: &[[u32; 4]], flags: u32, color: u32, depth: 
             glClear(mask);
         } else {
             glEnable(SCISSOR_TEST);
-            for r in rects {
+            for r in &rects {
                 glScissor(r[0] as i32, r[1] as i32, r[2].saturating_sub(r[0]) as i32, r[3].saturating_sub(r[1]) as i32);
                 glClear(mask);
             }
@@ -932,17 +1018,21 @@ pub fn clear(target: Target, rects: &[[u32; 4]], flags: u32, color: u32, depth: 
 
 /// Copy between render targets (StretchRect and friends).
 pub fn copy(src: Target, dst: Target) -> bool {
-    with(|g| unsafe {
-        let Some(from) = g.targets.get(&src.key).map(|f| (f.fbo, f.w, f.h)) else { return false };
+    let mut f = front();
+    if !f.targets.contains(&src.key) {
+        return false;
+    }
+    f.targets.insert(dst.key);
+    send(&f, move |g| unsafe {
+        let Some(from) = g.targets.get(&src.key).map(|f| (f.fbo, f.w, f.h)) else { return };
         g.bind_target(dst);
         let to = g.targets[&dst.key].fbo;
         glDisable(SCISSOR_TEST);
         glBindFramebuffer(READ_FRAMEBUFFER, from.0);
         glBindFramebuffer(DRAW_FRAMEBUFFER, to);
         glBlitFramebuffer(0, 0, from.1 as i32, from.2 as i32, 0, 0, dst.w as i32, dst.h as i32, COLOR_BUFFER_BIT, LINEAR as u32);
-        true
-    })
-    .unwrap_or(false)
+    });
+    true
 }
 
 /// The guest rewrote or released a surface: forget any GPU copy.
@@ -950,7 +1040,14 @@ pub fn invalidate(key: u32) {
     if key == 0 {
         return;
     }
-    with(|g| unsafe {
+    let mut f = front();
+    // Most invalidated surfaces never reached the GPU.
+    let target = f.targets.remove(&key);
+    let texture = f.textures.remove(&key).is_some();
+    if !target && !texture {
+        return;
+    }
+    send(&f, move |g| unsafe {
         if let Some(c) = g.textures.remove(&key) {
             glDeleteTextures(1, &c.name);
         }
@@ -961,8 +1058,21 @@ pub fn invalidate(key: u32) {
 pub fn present() {
     // Backgrounded: hold the guest here so the game pauses.
     while crate::audio::SUSPENDED.load(Ordering::SeqCst) {
-        with(|g| unsafe { g.sync_surface() });
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    with(|g| unsafe { g.present() });
+    let mut f = front();
+    let done = f.shown_tx.clone();
+    send(&f, move |g| unsafe {
+        g.present();
+        let _ = done.send(());
+    });
+    f.waiting += 1;
+    // Let the game get at most three frames ahead of the screen, so a frame
+    // that finishes just after a vsync does not stall a whole extra frame.
+    while f.waiting > 3 {
+        if f.shown.recv().is_err() {
+            break;
+        }
+        f.waiting -= 1;
+    }
 }

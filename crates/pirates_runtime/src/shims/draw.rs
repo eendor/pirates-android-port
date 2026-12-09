@@ -1274,14 +1274,18 @@ fn gpu_model<'a>(cpu:&'a GuestCpu,layout:&Layout,uv:(Option<usize>,Option<usize>
         Some((ip,isize))=>{
             let raw=cpu.mem.bytes(ip,(count*isize) as usize)?;
             let wide=isize==4;
-            let read=|c:&[u8]|if wide{u32::from_le_bytes([c[0],c[1],c[2],c[3]])}else{u32::from(u16::from_le_bytes([c[0],c[1]]))};
-            let (mut lo,mut hi)=(u32::MAX,0);
-            for c in raw.chunks_exact(isize as usize){let v=read(c);lo=lo.min(v);hi=hi.max(v);}
+            // Plain loops over one width each, so the compiler can vectorize.
+            fn range<const N:usize>(raw:&[u8],read:impl Fn([u8;N])->u32)->(u32,u32){
+                raw.chunks_exact(N).fold((u32::MAX,0),|(lo,hi),c|{let v=read(c.try_into().unwrap());(lo.min(v),hi.max(v))})
+            }
+            let (lo,hi)=if wide{range::<4>(raw,u32::from_le_bytes)}else{range::<2>(raw,|b|u32::from(u16::from_le_bytes(b)))};
             let data:std::borrow::Cow<[u8]>=if lo==0{raw.into()}else{
-                let mut out=Vec::with_capacity(raw.len());
-                for c in raw.chunks_exact(isize as usize){
-                    let v=read(c)-lo;
-                    if wide{out.extend(v.to_le_bytes())}else{out.extend((v as u16).to_le_bytes())}
+                let mut out=vec![0u8;raw.len()];
+                if wide{
+                    for (o,c) in out.chunks_exact_mut(4).zip(raw.chunks_exact(4)){o.copy_from_slice(&(u32::from_le_bytes(c.try_into().unwrap())-lo).to_le_bytes())}
+                }else{
+                    let lo=lo as u16;
+                    for (o,c) in out.chunks_exact_mut(2).zip(raw.chunks_exact(2)){o.copy_from_slice(&u16::from_le_bytes([c[0],c[1]]).wrapping_sub(lo).to_le_bytes())}
                 }
                 out.into()
             };
@@ -1293,7 +1297,7 @@ fn gpu_model<'a>(cpu:&'a GuestCpu,layout:&Layout,uv:(Option<usize>,Option<usize>
     let length=(last-first) as u64*u64::from(stride)+layout.required as u64;
     if begin+length>u64::from(sz){return None}
     let verts=cpu.mem.bytes(ptr.checked_add(u32::try_from(begin).ok()?)?,usize::try_from(length).ok()?)?;
-    Some(crate::gpu::Model{mode,count,verts,stride,normal:layout.normal,diffuse:layout.diffuse,uv0:uv.0,uv1:uv.1,indices:list,transform})
+    Some(crate::gpu::Model{mode,count,verts:verts.into(),stride,normal:layout.normal,diffuse:layout.diffuse,uv0:uv.0,uv1:uv.1,indices:list,transform})
 }
 
 fn submit(cpu:&mut GuestCpu,s:&mut ShimState,n:u32,a:&[u32;9])->u32{
@@ -1303,7 +1307,7 @@ fn submit(cpu:&mut GuestCpu,s:&mut ShimState,n:u32,a:&[u32;9])->u32{
     if !(4..=6).contains(&a[1])||prims>1_000_000{return INVALID}
     let vcount=if a[1]==4{prims*3}else{prims+2};
     let stream=s.draw.streams[0];
-    let layout = if s.draw.vdecl != 0 {
+    let mut layout = if s.draw.vdecl != 0 {
         match s.draw.decl(s.draw.vdecl) { Some(l) => l, None => return INVALID }
     } else {
         match Layout::parse(s.draw.fvf) { Some(l) => l, None => return INVALID }
@@ -1394,11 +1398,33 @@ fn submit(cpu:&mut GuestCpu,s:&mut ShimState,n:u32,a:&[u32;9])->u32{
             eprintln!("   v {}",w.join(" "));
         }
     }
+    // Some models keep normals in a separate stream from positions; reading
+    // them at the declared offset in stream 0 yields zeroes, which shades
+    // the model pure black. Treat all-zero normals as absent and fall back
+    // to unlit material colour so the texture still shows.
+    #[allow(unused_mut, unused_variables)]
+    let mut force_unlit = false;
+    if let Some(off) = layout.normal {
+        let sample = vcount.min(16);
+        let mut all_zero = sample > 0;
+        for i in 0..sample {
+            match cpu.mem.bytes(ptr.wrapping_add(i * stride).wrapping_add(off as u32), 12) {
+                Some(b) if b.iter().any(|&x| x != 0) => { all_zero = false; break; }
+                _ => {}
+            }
+        }
+        if all_zero {
+            layout.normal = None;
+            force_unlit = true;
+        }
+    }
     let mut drawn=0u64;
     #[cfg(target_os="android")]
     let model=if layout.transformed{None}else{
+        let mut transform = gpu_transform(&s.draw,&layout,mvp);
+        if force_unlit { transform.fallback = true; }
         gpu_model(cpu,&layout,(uv_a,uv_b),a[1],vcount,(ptr,stride,sz),indices,start,
-            if up{0}else{i64::from(a[2] as i32)},gpu_transform(&s.draw,&layout,mvp))
+            if up{0}else{i64::from(a[2] as i32)},transform)
     };
     #[cfg(target_os="android")]
     let on_gpu=model.is_some();

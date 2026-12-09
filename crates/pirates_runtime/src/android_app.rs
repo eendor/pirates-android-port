@@ -231,6 +231,7 @@ fn spawn_guest_thread(vm: *mut c_void, ext_dir: String, int_dir: String) {
         .name("pirates_guest".into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
+            crate::pin_big_cores();
             // The APK ships no game data. Fetch it (or a newer version) from
             // the configured mirrors, then boot immediately.
             let ext_path = PathBuf::from(&ext_dir);

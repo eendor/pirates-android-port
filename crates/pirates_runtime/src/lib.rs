@@ -51,6 +51,22 @@ pub fn log_line(msg: &str) {
     eprintln!("{msg}");
 }
 
+/// Pin the calling thread to the big-core cluster (bits 6-7) when present.
+/// The guest and renderer are single-threaded hot loops; keeping them off
+/// the little cores avoids migration stutter. No-op elsewhere / on failure.
+#[cfg(target_os = "android")]
+pub fn pin_big_cores() {
+    unsafe {
+        extern "C" {
+            fn sched_setaffinity(pid: i32, size: usize, mask: *const u8) -> i32;
+        }
+        // cpu_set_t is 128 bytes; set bits 6 and 7.
+        let mut mask = [0u8; 128];
+        mask[0] = 0b1100_0000;
+        let _ = sched_setaffinity(0, mask.len(), mask.as_ptr());
+    }
+}
+
 /// `lookup_guest_fn` behind a table indexed by address, filled on first use:
 /// the game makes millions of calls a second.
 #[inline]
